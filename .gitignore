@@ -1,3 +1,11 @@
 node_modules/
+
+# Build artifacts
 main.js
 *.zip
+
+# Obsidian test vaults
+test_vault/
+
+# Mac os config
+.DS_Store
