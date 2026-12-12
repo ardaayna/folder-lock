@@ -13,5 +13,6 @@ const ctx = await esbuild.context({
 	treeShaking: true,
 	minify: prod,
 	outfile: "main.js",
+	loader: { ".swift": "text" },
 });
 if (prod) { await ctx.rebuild(); process.exit(0); } else { await ctx.watch(); }

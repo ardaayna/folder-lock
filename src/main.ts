@@ -17,7 +17,7 @@ import {
 import { ImageDecryptor, openAttachment } from "./attachments";
 import { askNewPassword, askPassword, confirm, showRecoveryKey, UnlockModal } from "./modals";
 import { FolderLockSettingTab } from "./settings";
-import { touchIdBackend } from "./touchid";
+import { TouchIdHelper, enrollTouchId, isTouchIdRecord, touchIdSupported, unlockWithTouchId } from "./touchid";
 import { getPasskeySecret, hasPasskeysForThisDevice } from "./webauthn";
 
 export interface FolderLockSettings {
@@ -82,6 +82,7 @@ export default class FolderLockPlugin extends Plugin {
 
 	async onload() {
 		await this.loadSettings();
+		this.dropOldTouchIdRecord();
 		this.images = new ImageDecryptor(this);
 		this.addSettingTab(new FolderLockSettingTab(this.app, this));
 		await this.loadKeystore();
@@ -278,28 +279,52 @@ export default class FolderLockPlugin extends Plugin {
 		return true;
 	}
 
+	/** The helper for this vault on this Mac. Only touched when Touch ID is turned on, used or turned off. */
+	touchHelper(): TouchIdHelper {
+		const adapter = this.app.vault.adapter as any;
+		const tag = (typeof adapter.getBasePath === "function" ? adapter.getBasePath() : "") || this.app.vault.getName();
+		return new TouchIdHelper(tag);
+	}
+
+	private touchRecord() {
+		const rec = this.app.loadLocalStorage(TOUCH_ID_STORAGE_KEY);
+		return isTouchIdRecord(rec) && rec.keyId === this.ks?.keyId ? rec : null;
+	}
+
 	touchIdAvailable(): boolean {
-		const stored = this.app.loadLocalStorage(TOUCH_ID_STORAGE_KEY);
-		return !!touchIdBackend() && !!stored && stored.keyId === this.ks?.keyId;
+		return touchIdSupported() && !!this.touchRecord() && this.touchHelper().exists();
 	}
 
 	async touchIdUnlock(): Promise<boolean> {
-		const be = touchIdBackend();
-		const stored = this.app.loadLocalStorage(TOUCH_ID_STORAGE_KEY);
-		if (!be || !stored || stored.keyId !== this.ks?.keyId) throw new Error("Touch ID isn't set up on this Mac.");
-		await be.promptTouchID("unlock your private folders");
-		await this.setRawKey(b64ToBytes(be.decrypt(stored.blob)));
+		const rec = this.touchRecord();
+		if (!touchIdSupported() || !rec) throw new Error("Touch ID isn't set up on this Mac.");
+		const raw = await unlockWithTouchId(this.touchHelper(), rec, "unlock your private folders");
+		if (!raw) return false; // cancelled: leave the password box open
+		await this.setRawKey(raw);
 		return true;
 	}
 
+	/** Builds the helper and stores the key behind Touch ID. On any failure nothing is left on this Mac. */
 	async enableTouchId(raw: Bytes) {
-		const be = touchIdBackend();
-		if (!be || !this.ks) throw new Error("Touch ID isn't available to plugins in this version of Obsidian.");
-		this.app.saveLocalStorage(TOUCH_ID_STORAGE_KEY, { keyId: this.ks.keyId, blob: be.encrypt(bytesToB64(raw)) });
+		if (!touchIdSupported()) throw new Error("Touch ID only works in Obsidian for Mac.");
+		if (!this.ks) throw new Error("Lock a folder first.");
+		const rec = await enrollTouchId(this.touchHelper(), this.ks.keyId, raw);
+		this.app.saveLocalStorage(TOUCH_ID_STORAGE_KEY, rec);
 	}
 
-	disableTouchId() {
+	/** Forgets the Touch ID key and deletes the helper from this Mac. */
+	async disableTouchId() {
 		this.app.saveLocalStorage(TOUCH_ID_STORAGE_KEY, null);
+		if (touchIdSupported()) await this.touchHelper().remove();
+	}
+
+	/** Version 0.1.0 kept a Touch ID copy protected only by Obsidian's keychain entry. Drop it. */
+	private dropOldTouchIdRecord() {
+		const rec = this.app.loadLocalStorage(TOUCH_ID_STORAGE_KEY);
+		if (rec && !isTouchIdRecord(rec)) {
+			this.app.saveLocalStorage(TOUCH_ID_STORAGE_KEY, null);
+			new Notice("Folder Lock: Touch ID now uses a safer method. Turn it on again in Folder Lock settings.", 10000);
+		}
 	}
 
 	/** Saves open locked notes, forgets the key, closes everything that showed decrypted content. */

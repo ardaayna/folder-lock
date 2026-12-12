@@ -6,7 +6,7 @@ import path from "node:path";
 
 const fakePath = path.resolve("test/fake-obsidian.mjs");
 const out = await build({
-	entryPoints: ["src/main.ts"], bundle: true, format: "esm", write: false, platform: "node",
+	entryPoints: ["src/main.ts"], bundle: true, format: "esm", write: false, platform: "node", loader: { ".swift": "text" },
 	plugins: [{ name: "fake-obsidian", setup(b) { b.onResolve({ filter: /^obsidian$/ }, () => ({ path: "file://" + fakePath, external: true })); } }],
 });
 const fake = await import("file://" + fakePath);
@@ -236,3 +236,16 @@ test("encrypted images are decrypted in memory inside notes, and blanked on lock
 });
 
 after(() => { current?.onunload(); window.close(); });
+
+test("old 0.1.0 Touch ID data is dropped on load", async () => {
+	if (current) current.onunload();
+	state.modals = []; state.notices = [];
+	const app = new App(freshStore());
+	app.saveLocalStorage("folder-lock-touch-id", { keyId: "x", blob: "old" });
+	const p = new FolderLockPlugin(app);
+	await p.onload();
+	current = p;
+	assert.equal(app.loadLocalStorage("folder-lock-touch-id"), null);
+	assert.ok(state.notices.some((n) => n.includes("Touch ID")));
+	assert.equal(p.touchIdAvailable(), false);
+});

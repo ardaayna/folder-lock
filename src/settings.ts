@@ -2,7 +2,7 @@ import type { Bytes } from "./crypto";
 import { App, Notice, PluginSettingTab, Setting } from "obsidian";
 import { askNewPassword, askPassword, confirm, showRecoveryKey } from "./modals";
 import { changePassword, makePasskeySlot, regenerateRecovery } from "./keystore";
-import { touchIdBackend } from "./touchid";
+import { touchIdSupported } from "./touchid";
 import { createPasskey, passkeyApiPresent } from "./webauthn";
 import type FolderLockPlugin from "./main";
 
@@ -14,9 +14,9 @@ export class FolderLockSettingTab extends PluginSettingTab {
 	/** Ask for the password and hand the raw key to `fn` (wiped afterwards). */
 	private async withRawKey(title: string, fn: (raw: Bytes) => Promise<void>) {
 		const pw = await askPassword(this.app, title, "Enter your current password (or recovery key) to confirm.");
-		if (!pw) return;
+		if (!pw) { this.display(); return; }
 		const raw = await this.plugin.rawKeyFromPassword(pw);
-		if (!raw) { new Notice("Wrong password."); return; }
+		if (!raw) { new Notice("Wrong password."); this.display(); return; }
 		try { await fn(raw); } catch (e) { new Notice((e as Error).message); } finally { raw.fill(0); }
 		this.display();
 	}
@@ -87,16 +87,26 @@ export class FolderLockSettingTab extends PluginSettingTab {
 					}));
 			}
 
-			if (touchIdBackend()) {
+			if (touchIdSupported()) {
 				const on = p.touchIdAvailable();
 				new Setting(containerEl).setName("Touch ID on this Mac")
-					.setDesc("Unlock with your fingerprint on this Mac only. Kept in this Mac's keychain, never synced.")
+					.setDesc("Unlock with your fingerprint on this Mac only. Turning it on builds a small helper on this Mac (needs Apple's Xcode Command Line Tools); turning it off deletes it. Your key is held by the Mac's Secure Enclave and only released after a fingerprint check. Never synced.")
 					.addToggle((t) => t.setValue(on).onChange(async (v) => {
-						if (v) await this.withRawKey("Turn on Touch ID", async (raw) => { await p.enableTouchId(raw); new Notice("Touch ID is on."); });
-						else { p.disableTouchId(); this.display(); }
+						if (v) {
+							await this.withRawKey("Turn on Touch ID", async (raw) => {
+								const n = new Notice("Setting up Touch ID…", 0);
+								try { await p.enableTouchId(raw); } finally { n.hide(); }
+								new Notice("Touch ID is on.");
+							});
+						} else {
+							await p.disableTouchId();
+							this.display();
+						}
 					}));
-				new Setting(containerEl).setName("Ask for Touch ID right away").setDesc("Show the fingerprint prompt as soon as the unlock box opens.")
-					.addToggle((t) => t.setValue(p.settings.autoTouchId).onChange(async (v) => { p.settings.autoTouchId = v; await p.saveSettings(); }));
+				if (on) {
+					new Setting(containerEl).setName("Ask for Touch ID right away").setDesc("Show the fingerprint prompt as soon as the unlock box opens.")
+						.addToggle((t) => t.setValue(p.settings.autoTouchId).onChange(async (v) => { p.settings.autoTouchId = v; await p.saveSettings(); }));
+				}
 			}
 		}
 
