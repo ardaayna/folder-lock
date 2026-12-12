@@ -249,3 +249,34 @@ test("old 0.1.0 Touch ID data is dropped on load", async () => {
 	assert.ok(state.notices.some((n) => n.includes("Touch ID")));
 	assert.equal(p.touchIdAvailable(), false);
 });
+
+test("typing while a locked note saves doesn't trigger Obsidian's 'modified externally' merge", async () => {
+	const { store, app } = await setupLocked();
+	const v = await openView(app, "Private/diary.md");
+	v.type("first draft");
+	await v.save();
+	v.type("first draft, still typing"); // more typing before Obsidian notices the write
+	fake.state.notices.length = 0;
+	await v.onModify(v.file);
+	await tick(20);
+	assert.equal(v.getViewData(), "first draft, still typing");
+	assert.ok(!fake.state.notices.some((n) => /modified externally/.test(n)), "no merge notice for our own save");
+	await v.save();
+	const v2 = await openView(app, "Private/diary.md");
+	assert.equal(v2.getViewData(), "first draft, still typing");
+	assert.deepEqual(plaintextLeaks(store), []);
+});
+
+test("a sync update arriving through onModify is decrypted, not merged as ciphertext", async () => {
+	const { store, app } = await setupLocked();
+	const v = await openView(app, "Private/diary.md");
+	const other = await openView(app, "Private/sub/deep.md");
+	other.type("from other device");
+	await other.save();
+	store.set("Private/diary.md", store.get("Private/sub/deep.md"));
+	fake.state.notices.length = 0;
+	await v.onModify(v.file);
+	await tick(20);
+	assert.equal(v.getViewData(), "from other device");
+	assert.ok(!fake.state.notices.some((n) => /modified externally/.test(n)));
+});

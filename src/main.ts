@@ -65,6 +65,9 @@ export default class FolderLockPlugin extends Plugin {
 	views = new WeakMap<MarkdownView, ViewState>();
 	/** ciphertext -> plaintext, filled just before Obsidian loads an encrypted note into an editor. */
 	private stash = new Map<string, string>();
+	/** The last envelope this plugin wrote for each locked note, so our own saves aren't mistaken for outside changes. */
+	private ownWrites = new Map<string, string>();
+	private origSetViewData: any = null;
 	private cancelledLoads = new WeakSet<MarkdownView>();
 	/** Paths we deliberately write in plaintext (removing a lock). */
 	private bypass = new Set<string>();
@@ -146,6 +149,7 @@ export default class FolderLockPlugin extends Plugin {
 		this.images.clear();
 		this.key = null;
 		this.stash.clear();
+		this.ownWrites.clear();
 	}
 
 	async loadSettings() {
@@ -643,7 +647,17 @@ export default class FolderLockPlugin extends Plugin {
 			return orig.call(this, file);
 		});
 
+		// Obsidian calls onModify when an open note changes on disk. Our own encrypted save looks like an outside
+		// change to it (ciphertext on disk, plaintext in the editor), so while you keep typing it would try to
+		// merge the two and show "modified externally, merging changes automatically". Handle locked notes here.
+		if (typeof proto.onModify === "function") {
+			patch("onModify", (orig: any) => function (this: MarkdownView, file: TFile) {
+				return plugin.onModify(this, orig, file);
+			});
+		}
+
 		patch("setViewData", (orig: any) => function (this: MarkdownView, data: string, clear: boolean) {
+			plugin.origSetViewData = orig;
 			return plugin.onSetViewData(this, orig, data, clear);
 		});
 
@@ -728,6 +742,16 @@ export default class FolderLockPlugin extends Plugin {
 		}
 	}
 
+	async onModify(view: MarkdownView, orig: any, file: TFile) {
+		const st = this.views.get(view);
+		if (!st || !file || file !== view.file || !this.isProtectedPath(file.path)) return orig.call(view, file);
+		const disk = await this.app.vault.read(file);
+		if (this.ownWrites.get(file.path) === disk) return; // our own save; the editor already has this text
+		if (!isCipherText(disk) || !this.origSetViewData) return orig.call(view, file);
+		// A real outside change (e.g. sync). Decrypt it ourselves rather than let Obsidian merge ciphertext.
+		await this.decryptIntoView(view, file, disk, this.origSetViewData);
+	}
+
 	async onSave(view: MarkdownView, orig: any, clear?: boolean) {
 		const st = this.views.get(view);
 		if (!st) return orig.call(view, clear);
@@ -738,6 +762,7 @@ export default class FolderLockPlugin extends Plugin {
 			const envelope = await encryptText(this.key, this.ks.keyId, text);
 			st.last = text;
 			view.data = text;
+			this.ownWrites.set(file.path, envelope);
 			await this.app.vault.modify(file, envelope);
 		}
 		if (clear) view.clear();
