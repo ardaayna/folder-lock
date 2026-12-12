@@ -305,16 +305,19 @@ export default class FolderLockPlugin extends Plugin {
 	}
 
 	/** Builds the helper and stores the key behind Touch ID. On any failure nothing is left on this Mac. */
-	async enableTouchId(raw: Bytes) {
+	async enableTouchId(raw: Bytes, onStep?: (id: string) => void) {
 		if (!touchIdSupported()) throw new Error("Touch ID only works in Obsidian for Mac.");
 		if (!this.ks) throw new Error("Lock a folder first.");
-		const rec = await enrollTouchId(this.touchHelper(), this.ks.keyId, raw);
+		const rec = await enrollTouchId(this.touchHelper(), this.ks.keyId, raw, onStep);
+		onStep?.("save");
 		this.app.saveLocalStorage(TOUCH_ID_STORAGE_KEY, rec);
 	}
 
 	/** Forgets the Touch ID key and deletes the helper from this Mac. */
-	async disableTouchId() {
+	async disableTouchId(onStep?: (id: string) => void) {
+		onStep?.("forget");
 		this.app.saveLocalStorage(TOUCH_ID_STORAGE_KEY, null);
+		onStep?.("remove");
 		if (touchIdSupported()) await this.touchHelper().remove();
 	}
 

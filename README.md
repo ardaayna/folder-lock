@@ -50,11 +50,12 @@ until you turn it on.
 - Turning it on asks for your password once, then builds a small helper program on this Mac with Apple's
   Xcode Command Line Tools (if you don't have them, run `xcode-select --install` in Terminal first). The
   helper lives in `~/Library/Application Support/Obsidian Folder Lock/`, outside your vault, so it is never
-  synced.
+  synced. A window lists each step as it happens (building usually takes 10 to 60 seconds the first time)
+  and stays open until setup finishes or fails.
 - Your folders' key is wrapped with a key held by the Mac's Secure Enclave, which only works after a
   fingerprint check. Adding or removing a fingerprint in System Settings retires it; turn Touch ID off and on
   again after that.
-- Turning it off deletes the helper and the stored key from this Mac. Your password and recovery key keep
+- Turning it off deletes the helper and the stored key from this Mac, and shows a window while it does. Your password and recovery key keep
   working on every device either way.
 
 ## Syncing with Fit

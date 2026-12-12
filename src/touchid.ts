@@ -66,6 +66,11 @@ export class TouchIdHelper {
 	/** `vaultTag` keeps each vault's helper separate, so turning it off in one vault doesn't affect another. */
 	constructor(private vaultTag: string) {}
 
+	/** The helper folder with the home folder shown as ~, for showing to people. */
+	displayDir(): string {
+		return this.dir().replace(node().os.homedir(), "~");
+	}
+
 	dir(): string {
 		const { path, os, crypto } = node();
 		const tag = crypto.createHash("sha256").update(this.vaultTag).digest("hex").slice(0, 16);
@@ -97,8 +102,9 @@ export class TouchIdHelper {
 	}
 
 	/** Compiles and signs the helper. Returns its SHA-256. Throws a friendly error if the tools are missing. */
-	async build(): Promise<string> {
+	async build(onStep?: (id: string) => void): Promise<string> {
 		const { fs, path } = node();
+		onStep?.("tools");
 		// `xcode-select -p` fails when no developer tools are installed. Check first, because running
 		// `xcrun swiftc` without them pops up Apple's installer instead of failing cleanly.
 		const tools = await this.exec("/usr/bin/xcode-select", ["-p"], null, QUICK_TIMEOUT_MS);
@@ -113,12 +119,14 @@ export class TouchIdHelper {
 		const src = path.join(dir, "FolderLockTouchID.swift");
 		fs.writeFileSync(src, SWIFT_SOURCE, { mode: 0o600 });
 		const bin = this.binPath();
+		onStep?.("build");
 		const compiled = await this.exec("/usr/bin/xcrun", ["swiftc", "-O", "-o", bin, src], null, BUILD_TIMEOUT_MS);
 		try { fs.unlinkSync(src); } catch { /* ignore */ }
 		if (compiled.code !== 0 || !fs.existsSync(bin)) {
 			await this.remove();
 			throw new TouchIdError(`Couldn't build the Touch ID helper: ${compiled.stderr.trim().split("\n").slice(-3).join(" ")}`, "build-failed");
 		}
+		onStep?.("sign");
 		// An ad-hoc signature is enough for macOS to show the Touch ID prompt.
 		const signed = await this.exec("/usr/bin/codesign", ["--force", "--sign", "-", bin], null, QUICK_TIMEOUT_MS);
 		if (signed.code !== 0) {
@@ -148,18 +156,32 @@ export class TouchIdHelper {
 	}
 }
 
+/** The steps enrollTouchId reports through onStep (plus "save", which the caller does), in order. */
+export const TOUCH_ID_SETUP_STEPS = [
+	{ id: "tools", label: "Check for Apple's Xcode Command Line Tools" },
+	{ id: "build", label: "Build the Touch ID helper on this Mac", hint: "Usually 10 to 60 seconds the first time." },
+	{ id: "sign", label: "Sign the helper so macOS will run it" },
+	{ id: "check", label: "Check that Touch ID and the Secure Enclave are available" },
+	{ id: "key", label: "Create a Secure Enclave key and protect your vault key with it" },
+	{ id: "save", label: "Save the protected key on this Mac" },
+] as const;
+
 /** The parts of TouchIdHelper the enroll/unlock flow needs (lets tests swap in a fake). */
 export type TouchIdRunner = Pick<TouchIdHelper, "build" | "run" | "remove">;
 
 const subtle = () => globalThis.crypto.subtle;
 
 /** Builds the helper, creates the Secure Enclave key and wraps `raw` with it. Needs no fingerprint. */
-export async function enrollTouchId(helper: TouchIdRunner, keyId: string, raw: Bytes): Promise<TouchIdRecord> {
-	const helperHash = await helper.build();
+export async function enrollTouchId(
+	helper: TouchIdRunner, keyId: string, raw: Bytes, onStep?: (id: string) => void,
+): Promise<TouchIdRecord> {
+	const helperHash = await helper.build(onStep);
 	try {
+		onStep?.("check");
 		const av = await helper.run("available", null, helperHash);
 		if (!av.secureEnclave) throw new TouchIdError("This Mac has no Secure Enclave, so Touch ID unlock isn't possible.", "no-secure-enclave");
 		if (!av.biometrics) throw new TouchIdError("Touch ID isn't set up on this Mac. Add a fingerprint in System Settings → Touch ID & Password first.", "unavailable");
+		onStep?.("key");
 		const created = await helper.run("create", null, helperHash);
 		const sePublic = await subtle().importKey("raw", b64ToBytes(created.publicKey), { name: "ECDH", namedCurve: "P-256" }, false, []);
 		const eph = (await subtle().generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"])) as CryptoKeyPair;

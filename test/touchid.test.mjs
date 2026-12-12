@@ -19,7 +19,7 @@ function fakeHelper({ cancel = false, biometrics = true } = {}) {
 	const calls = { removed: 0, derive: 0 };
 	return {
 		calls,
-		async build() { return "hash-1"; },
+		async build(onStep) { for (const id of ["tools", "build", "sign"]) onStep?.(id); return "hash-1"; },
 		async remove() { calls.removed++; },
 		async run(cmd, input, expectedHash) {
 			assert.equal(expectedHash, "hash-1", "every run must pass the helper's hash");
@@ -70,4 +70,11 @@ test("touch id: failed setup removes the helper", async () => {
 
 test("touch id: hidden outside macOS desktop", () => {
 	assert.equal(T.touchIdSupported(), false);
+});
+
+test("setup reports its steps in the order the progress window lists them", async () => {
+	const seen = [];
+	await T.enrollTouchId(fakeHelper(), "k1", new Uint8Array(32).fill(7), (id) => seen.push(id));
+	const listed = T.TOUCH_ID_SETUP_STEPS.map((s) => s.id).filter((id) => id !== "save");
+	assert.deepEqual(seen, listed);
 });

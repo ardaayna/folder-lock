@@ -1,8 +1,8 @@
 import type { Bytes } from "./crypto";
 import { App, Notice, PluginSettingTab, Setting } from "obsidian";
-import { askNewPassword, askPassword, confirm, showRecoveryKey } from "./modals";
+import { askNewPassword, askPassword, confirm, ProgressModal, showRecoveryKey } from "./modals";
 import { changePassword, makePasskeySlot, regenerateRecovery } from "./keystore";
-import { touchIdSupported } from "./touchid";
+import { TOUCH_ID_SETUP_STEPS, touchIdSupported } from "./touchid";
 import { createPasskey, passkeyApiPresent } from "./webauthn";
 import type FolderLockPlugin from "./main";
 
@@ -94,12 +94,29 @@ export class FolderLockSettingTab extends PluginSettingTab {
 					.addToggle((t) => t.setValue(on).onChange(async (v) => {
 						if (v) {
 							await this.withRawKey("Turn on Touch ID", async (raw) => {
-								const n = new Notice("Setting up Touch ID…", 0);
-								try { await p.enableTouchId(raw); } finally { n.hide(); }
-								new Notice("Touch ID is on.");
+								const m = new ProgressModal(this.app, "Setting up Touch ID",
+									"Folder Lock builds a small helper app on this Mac and uses it to put your key in the Secure Enclave. Nothing is downloaded and nothing leaves this Mac.",
+									[...TOUCH_ID_SETUP_STEPS]);
+								m.open();
+								try {
+									await p.enableTouchId(raw, (id) => m.start(id));
+									m.finish("Touch ID is on. Next time you unlock, you can use your fingerprint.");
+								} catch (e) {
+									m.fail(`Touch ID wasn't turned on. ${(e as Error).message}`);
+								}
 							});
 						} else {
-							await p.disableTouchId();
+							const m = new ProgressModal(this.app, "Turning off Touch ID", "Removing everything Touch ID set up on this Mac.", [
+								{ id: "forget", label: "Forget the Touch ID copy of your key" },
+								{ id: "remove", label: "Uninstall the Touch ID helper", hint: p.touchHelper().displayDir() },
+							]);
+							m.open();
+							try {
+								await p.disableTouchId((id) => m.start(id));
+								m.finish("Touch ID is off and the helper is uninstalled. Your password and passkeys still work.");
+							} catch (e) {
+								m.fail(`Couldn't finish removing Touch ID. ${(e as Error).message}`);
+							}
 							this.display();
 						}
 					}));

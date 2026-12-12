@@ -192,3 +192,118 @@ export function confirm(app: App, title: string, text: string, okText: string): 
 		m.open();
 	});
 }
+
+export interface ProgressStep {
+	id: string;
+	label: string;
+	/** Optional second line under the label, e.g. how long the step usually takes. */
+	hint?: string;
+}
+
+/**
+ * A plain step list for work that takes a while (setting up or removing Touch ID). Each step shows
+ * ○ waiting, … working (with seconds elapsed), ✓ done or ✗ failed. It can't be closed while the work runs,
+ * so nobody is left wondering whether it's still going; when it ends it shows the result and a button.
+ */
+export class ProgressModal extends Modal {
+	private rows = new Map<string, { icon: HTMLElement; time: HTMLElement; started: number }>();
+	private order: string[] = [];
+	private active: string | null = null;
+	private timer: number | null = null;
+	private busy = true;
+	private messageEl!: HTMLElement;
+	private footer!: HTMLElement;
+
+	constructor(app: App, private title: string, private intro: string, private steps: ProgressStep[]) {
+		super(app);
+	}
+
+	onOpen() {
+		this.modalEl.addClass("folder-lock-modal");
+		this.setTitle(this.title);
+		this.setClosable(false);
+		const { contentEl } = this;
+		contentEl.createEl("p", { text: this.intro, cls: "folder-lock-muted" });
+		const list = contentEl.createEl("ul", { cls: "folder-lock-steps" });
+		for (const s of this.steps) {
+			const li = list.createEl("li");
+			const icon = li.createSpan({ cls: "folder-lock-step-icon", text: "○" });
+			const body = li.createDiv({ cls: "folder-lock-step-body" });
+			const line = body.createDiv();
+			line.createSpan({ text: s.label });
+			const time = line.createSpan({ cls: "folder-lock-muted folder-lock-step-time" });
+			if (s.hint) body.createDiv({ cls: "folder-lock-muted folder-lock-step-hint", text: s.hint });
+			this.rows.set(s.id, { icon, time, started: 0 });
+			this.order.push(s.id);
+		}
+		this.messageEl = contentEl.createDiv({ cls: "folder-lock-step-message" });
+		this.footer = contentEl.createDiv({ cls: "folder-lock-buttons" });
+		this.footer.createSpan({ cls: "folder-lock-muted", text: "Please keep this window open until it finishes." });
+	}
+
+	/** Marks every earlier step done and `id` as the one in progress. */
+	start(id: string) {
+		const idx = this.order.indexOf(id);
+		if (idx < 0) return;
+		for (const prev of this.order.slice(0, idx)) this.mark(prev, "✓");
+		this.active = id;
+		const row = this.rows.get(id)!;
+		row.started = Date.now();
+		row.icon.setText("…");
+		row.time.setText("");
+		if (this.timer === null) {
+			this.timer = window.setInterval(() => {
+				if (!this.active) return;
+				const r = this.rows.get(this.active)!;
+				const s = Math.floor((Date.now() - r.started) / 1000);
+				r.time.setText(s >= 2 ? ` (${s} s)` : "");
+			}, 1000);
+		}
+	}
+
+	finish(message: string) {
+		for (const id of this.order) this.mark(id, "✓");
+		this.end(message, false);
+	}
+
+	fail(message: string) {
+		if (this.active) this.mark(this.active, "✗");
+		this.end(message, true);
+	}
+
+	private mark(id: string, icon: "✓" | "✗") {
+		const row = this.rows.get(id);
+		if (!row) return;
+		row.icon.setText(icon);
+		if (icon === "✓") row.time.setText("");
+	}
+
+	private end(message: string, error: boolean) {
+		this.active = null;
+		if (this.timer !== null) { window.clearInterval(this.timer); this.timer = null; }
+		this.busy = false;
+		this.setClosable(true);
+		this.messageEl.setText(message);
+		this.messageEl.classList.toggle("folder-lock-error", error);
+		this.footer.empty();
+		const btn = this.footer.createEl("button", { text: error ? "Close" : "Done", cls: error ? "" : "mod-cta" });
+		btn.onclick = () => this.close();
+		btn.focus();
+	}
+
+	/** Escape, clicking outside and the × all call close(); ignore them while the work is running. */
+	close() {
+		if (this.busy) return;
+		super.close();
+	}
+
+	private setClosable(on: boolean) {
+		const x = this.modalEl.querySelector(".modal-close-button") as HTMLElement | null;
+		if (x) x.style.display = on ? "" : "none";
+	}
+
+	onClose() {
+		if (this.timer !== null) window.clearInterval(this.timer);
+		this.contentEl.empty();
+	}
+}
