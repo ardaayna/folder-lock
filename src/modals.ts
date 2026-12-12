@@ -1,0 +1,194 @@
+import { App, Modal, Setting } from "obsidian";
+import { MIN_PASSWORD_LENGTH } from "./constants";
+
+/** Plain, animation-free unlock dialog. Focuses the password box immediately; Enter unlocks. */
+export class UnlockModal extends Modal {
+	private resolved = false;
+	private input!: HTMLInputElement;
+	private errorEl!: HTMLElement;
+	private busy = false;
+
+	constructor(
+		app: App,
+		private opts: {
+			reason?: string;
+			tryPassword: (pw: string) => Promise<boolean>;
+			passkey?: () => Promise<boolean>;
+			touchId?: () => Promise<boolean>;
+			autoTouchId?: boolean;
+			onDone: (ok: boolean) => void;
+		},
+	) {
+		super(app);
+	}
+
+	onOpen() {
+		const { contentEl } = this;
+		this.modalEl.addClass("folder-lock-modal");
+		this.setTitle("Unlock private folders");
+		if (this.opts.reason) contentEl.createEl("p", { text: this.opts.reason, cls: "folder-lock-muted" });
+		const form = contentEl.createEl("form");
+		this.input = form.createEl("input", {
+			type: "password",
+			cls: "folder-lock-input",
+			attr: { placeholder: "Password or recovery key", autocomplete: "current-password", spellcheck: "false" },
+		});
+		this.errorEl = form.createDiv({ cls: "folder-lock-error" });
+		const row = form.createDiv({ cls: "folder-lock-buttons" });
+		if (this.opts.touchId) {
+			row.createEl("button", { text: "Use Touch ID", attr: { type: "button" } }).onclick = () => this.run(this.opts.touchId!);
+		}
+		if (this.opts.passkey) {
+			row.createEl("button", { text: "Use passkey", attr: { type: "button" } }).onclick = () => this.run(this.opts.passkey!);
+		}
+		row.createEl("button", { text: "Unlock", cls: "mod-cta", attr: { type: "submit" } });
+		form.onsubmit = (e) => {
+			e.preventDefault();
+			const pw = this.input.value;
+			if (!pw) return;
+			this.run(() => this.opts.tryPassword(pw), "Wrong password or recovery key.");
+		};
+		this.input.focus();
+		if (this.opts.touchId && this.opts.autoTouchId) this.run(this.opts.touchId);
+	}
+
+	private async run(fn: () => Promise<boolean>, failText = "") {
+		if (this.busy) return;
+		this.busy = true;
+		this.errorEl.setText("Unlocking…");
+		this.input.disabled = true;
+		try {
+			if (await fn()) {
+				this.resolved = true;
+				this.opts.onDone(true);
+				this.close();
+				return;
+			}
+			this.errorEl.setText(failText);
+		} catch (e) {
+			this.errorEl.setText(e instanceof Error ? e.message : String(e));
+		} finally {
+			this.busy = false;
+			if (this.input) {
+				this.input.disabled = false;
+				this.input.select();
+				this.input.focus();
+			}
+		}
+	}
+
+	onClose() {
+		this.contentEl.empty();
+		if (!this.resolved) this.opts.onDone(false);
+	}
+}
+
+/** Generic form with password fields. Resolves with the values, or null if cancelled. */
+export class PasswordFormModal extends Modal {
+	private done = false;
+	constructor(
+		app: App,
+		private title: string,
+		private intro: string,
+		private fields: { label: string; autocomplete?: string }[],
+		private validate: (values: string[]) => string | null,
+		private onResult: (values: string[] | null) => void,
+		private submitText = "Continue",
+	) {
+		super(app);
+	}
+
+	onOpen() {
+		this.modalEl.addClass("folder-lock-modal");
+		this.setTitle(this.title);
+		const { contentEl } = this;
+		if (this.intro) contentEl.createEl("p", { text: this.intro, cls: "folder-lock-muted" });
+		const form = contentEl.createEl("form");
+		const inputs = this.fields.map((f) => {
+			form.createEl("label", { text: f.label, cls: "folder-lock-label" });
+			return form.createEl("input", {
+				type: "password", cls: "folder-lock-input",
+				attr: { autocomplete: f.autocomplete ?? "off", spellcheck: "false" },
+			});
+		});
+		const err = form.createDiv({ cls: "folder-lock-error" });
+		const row = form.createDiv({ cls: "folder-lock-buttons" });
+		row.createEl("button", { text: "Cancel", attr: { type: "button" } }).onclick = () => this.close();
+		row.createEl("button", { text: this.submitText, cls: "mod-cta", attr: { type: "submit" } });
+		form.onsubmit = (e) => {
+			e.preventDefault();
+			const values = inputs.map((i) => i.value);
+			const problem = this.validate(values);
+			if (problem) {
+				err.setText(problem);
+				return;
+			}
+			this.done = true;
+			this.onResult(values);
+			this.close();
+		};
+		inputs[0]?.focus();
+	}
+
+	onClose() {
+		this.contentEl.empty();
+		if (!this.done) this.onResult(null);
+	}
+}
+
+export function askPassword(app: App, title: string, intro: string): Promise<string | null> {
+	return new Promise((resolve) =>
+		new PasswordFormModal(app, title, intro, [{ label: "Password", autocomplete: "current-password" }],
+			(v) => (v[0] ? null : "Enter your password."), (v) => resolve(v ? v[0] : null)).open(),
+	);
+}
+
+export function askNewPassword(app: App, title: string, intro: string): Promise<string | null> {
+	return new Promise((resolve) =>
+		new PasswordFormModal(app, title, intro,
+			[{ label: "New password", autocomplete: "new-password" }, { label: "Repeat it", autocomplete: "new-password" }],
+			(v) => {
+				if (v[0].length < MIN_PASSWORD_LENGTH) return `Use at least ${MIN_PASSWORD_LENGTH} characters.`;
+				if (v[0] !== v[1]) return "The two passwords don't match.";
+				return null;
+			},
+			(v) => resolve(v ? v[0] : null), "Save password").open(),
+	);
+}
+
+export class InfoModal extends Modal {
+	constructor(app: App, private title: string, private build: (el: HTMLElement) => void, private onClosed?: () => void, private doneText = "Done") {
+		super(app);
+	}
+	onOpen() {
+		this.modalEl.addClass("folder-lock-modal");
+		this.setTitle(this.title);
+		this.build(this.contentEl);
+		new Setting(this.contentEl).addButton((b) => b.setButtonText(this.doneText).setCta().onClick(() => this.close()));
+	}
+	onClose() {
+		this.contentEl.empty();
+		this.onClosed?.();
+	}
+}
+
+export function showRecoveryKey(app: App, key: string): Promise<void> {
+	return new Promise((resolve) =>
+		new InfoModal(app, "Your recovery key", (el) => {
+			el.createEl("p", { text: "If you forget your password, this key is the only other way to open your locked folders. Write it down and keep it somewhere safe. It won't be shown again." });
+			el.createEl("pre", { text: key, cls: "folder-lock-recovery" });
+			el.createEl("p", { text: "You can type it into the unlock box instead of your password.", cls: "folder-lock-muted" });
+		}, resolve).open(),
+	);
+}
+
+export function confirm(app: App, title: string, text: string, okText: string): Promise<boolean> {
+	return new Promise((resolve) => {
+		let ok = false;
+		const m = new InfoModal(app, title, (el) => {
+			el.createEl("p", { text });
+			new Setting(el).addButton((b) => b.setButtonText(okText).setWarning().onClick(() => { ok = true; m.close(); }));
+		}, () => resolve(ok), "Cancel");
+		m.open();
+	});
+}

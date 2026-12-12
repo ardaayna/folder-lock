@@ -1,0 +1,15 @@
+{
+	"compilerOptions": {
+		"module": "ESNext",
+		"target": "ES2021",
+		"allowJs": false,
+		"noImplicitAny": true,
+		"strict": true,
+		"moduleResolution": "bundler",
+		"importHelpers": false,
+		"isolatedModules": true,
+		"lib": ["DOM", "ES2021", "DOM.Iterable"],
+		"skipLibCheck": true
+	},
+	"include": ["src/**/*.ts"]
+}
