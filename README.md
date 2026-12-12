@@ -4,19 +4,31 @@ Encrypts the folders you choose. Notes in a locked folder are stored on disk onl
 decrypted in memory when you open them, after you unlock with your password (or recovery key, Touch ID on a
 Mac where available, or a passkey where the platform allows it).
 
-## Install (desktop)
+## Install
 
-1. Close Obsidian or keep it open, either works.
-2. In your vault folder, create `.obsidian/plugins/folder-lock/`.
-3. Copy `main.js`, `manifest.json` and `styles.css` into it (build them with the steps under
-   **Build from source**).
-4. Obsidian → Settings → Community plugins → turn on community plugins if asked → click the reload icon →
+### With BRAT (recommended, works on desktop and mobile)
+
+BRAT installs plugins straight from GitHub releases and keeps them updated.
+
+1. Obsidian → Settings → Community plugins → turn on community plugins if asked → Browse → search for
+   **BRAT** → Install → Enable.
+2. Settings → BRAT → **Add beta plugin**.
+3. Paste `https://github.com/ardaayna/folder-lock`, pick the latest version, and click **Add plugin**.
+4. Settings → Community plugins → turn on **Folder Lock**.
+
+Do this on each device. BRAT checks for new releases and updates the plugin for you.
+
+### Manually
+
+1. Open the [latest release](https://github.com/ardaayna/folder-lock/releases/latest) and download
+   `main.js`, `manifest.json` and `styles.css`.
+2. In your vault folder, create `.obsidian/plugins/folder-lock/` and put the three files in it.
+   On iPhone or iPad use the Files app; on Android use a file manager.
+3. Obsidian → Settings → Community plugins → turn on community plugins if asked → click the reload icon →
    turn on **Folder Lock**.
 
-## Install (iPhone / iPad / Android)
-
-Fit doesn't sync the `.obsidian` folder by default, so copy the same three files into
-`<vault>/.obsidian/plugins/folder-lock/` on the phone (Files app on iOS), then enable the plugin as above.
+Fit doesn't sync the `.obsidian` folder by default, so install the plugin on each device.
+To update manually, download the three files from the newest release and replace the old ones.
 
 ## Use
 
