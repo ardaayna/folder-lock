@@ -1,4 +1,4 @@
-# Folder Lock for Obsidian (v0.1.0)
+# Folder Lock for Obsidian (v0.2.0)
 
 Encrypts the folders you choose. Notes in a locked folder are stored on disk only as ciphertext and are
 decrypted in memory when you open them, after you unlock with your password (or recovery key, Touch ID on a
