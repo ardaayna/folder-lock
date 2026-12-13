@@ -1,4 +1,5 @@
-import { App, Modal, Setting } from "obsidian";
+import { App, Modal, Notice, Setting } from "obsidian";
+import { parseRecoveryKey } from "./crypto";
 import { MIN_PASSWORD_LENGTH } from "./constants";
 
 /** Plain, animation-free unlock dialog. Focuses the password box immediately; Enter unlocks. */
@@ -172,14 +173,99 @@ export class InfoModal extends Modal {
 	}
 }
 
-export function showRecoveryKey(app: App, key: string): Promise<void> {
-	return new Promise((resolve) =>
-		new InfoModal(app, "Your recovery key", (el) => {
-			el.createEl("p", { text: "If you forget your password, this key is the only other way to open your locked folders. Write it down and keep it somewhere safe. It won't be shown again." });
-			el.createEl("pre", { text: key, cls: "folder-lock-recovery" });
-			el.createEl("p", { text: "You can type it into the unlock box instead of your password.", cls: "folder-lock-muted" });
-		}, resolve).open(),
-	);
+/** How long a copied recovery key stays on the clipboard before Folder Lock clears it. */
+const CLIPBOARD_CLEAR_MS = 60_000;
+
+async function clearClipboardIfStill(text: string) {
+	try {
+		if ((await navigator.clipboard.readText()) === text) await navigator.clipboard.writeText("");
+	} catch { /* clipboard not readable here; leave it */ }
+}
+
+/** Shows the key with a Copy button. Resolves when the person presses Continue (or closes it). */
+class RecoveryKeyModal extends Modal {
+	constructor(app: App, private key: string, private onDone: () => void) {
+		super(app);
+	}
+	onOpen() {
+		this.modalEl.addClass("folder-lock-modal");
+		this.setTitle("Your recovery key");
+		const el = this.contentEl;
+		el.createEl("p", { text: "If you forget your password, this key is the only other way to open your locked folders. Save it in your password manager or write it down. Next you'll type it once to confirm." });
+		el.createEl("pre", { text: this.key, cls: "folder-lock-recovery" });
+		const status = el.createDiv({ cls: "folder-lock-muted folder-lock-copy-status" });
+		const row = el.createDiv({ cls: "folder-lock-buttons" });
+		const copy = row.createEl("button", { text: "Copy" });
+		copy.onclick = async () => {
+			try {
+				await navigator.clipboard.writeText(this.key);
+				status.setText("Copied. Folder Lock clears it from your clipboard after a minute.");
+				window.setTimeout(() => clearClipboardIfStill(this.key), CLIPBOARD_CLEAR_MS);
+			} catch {
+				status.setText("Couldn't copy here. Select the key and press Cmd+C or Ctrl+C instead.");
+			}
+		};
+		const next = row.createEl("button", { text: "Continue", cls: "mod-cta" });
+		next.onclick = () => this.close();
+		next.focus();
+	}
+	onClose() {
+		this.contentEl.empty();
+		this.onDone();
+	}
+}
+
+/** Asks for the key back. Resolves true when it matches, false for "Show it again" or closing. */
+class ConfirmRecoveryKeyModal extends Modal {
+	private matched = false;
+	constructor(app: App, private key: string, private onDone: (matched: boolean) => void) {
+		super(app);
+	}
+	onOpen() {
+		this.modalEl.addClass("folder-lock-modal");
+		this.setTitle("Confirm your recovery key");
+		const el = this.contentEl;
+		el.createEl("p", { text: "Type or paste the recovery key you just saved, so you know your copy is right.", cls: "folder-lock-muted" });
+		const form = el.createEl("form");
+		const input = form.createEl("input", {
+			type: "text", cls: "folder-lock-input",
+			attr: { autocomplete: "off", spellcheck: "false", placeholder: "RK-…" },
+		});
+		const err = form.createDiv({ cls: "folder-lock-error" });
+		const row = form.createDiv({ cls: "folder-lock-buttons" });
+		row.createEl("button", { text: "Show it again", attr: { type: "button" } }).onclick = () => this.close();
+		row.createEl("button", { text: "Confirm", cls: "mod-cta", attr: { type: "submit" } });
+		const want = parseRecoveryKey(this.key);
+		form.onsubmit = (e) => {
+			e.preventDefault();
+			const got = parseRecoveryKey(input.value);
+			if (!got || !want || got.length !== want.length || got.some((b, i) => b !== want[i])) {
+				err.setText("That doesn't match. Check for a typo, or show the key again.");
+				return;
+			}
+			this.matched = true;
+			this.close();
+		};
+		input.focus();
+	}
+	onClose() {
+		this.contentEl.empty();
+		this.onDone(this.matched);
+	}
+}
+
+/**
+ * Shows a new recovery key, then asks for it back. Going back or closing the confirm step shows the key
+ * again, so the only way out is a matching copy.
+ */
+export async function showRecoveryKey(app: App, key: string): Promise<void> {
+	for (;;) {
+		await new Promise<void>((resolve) => new RecoveryKeyModal(app, key, resolve).open());
+		const ok = await new Promise<boolean>((resolve) => new ConfirmRecoveryKeyModal(app, key, resolve).open());
+		if (ok) break;
+	}
+	await clearClipboardIfStill(key);
+	new Notice("Recovery key confirmed.");
 }
 
 export function confirm(app: App, title: string, text: string, okText: string): Promise<boolean> {

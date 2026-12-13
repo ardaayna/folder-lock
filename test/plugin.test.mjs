@@ -67,7 +67,8 @@ async function setupLocked() {
 	fillAndSubmit(await waitModal((m) => m.title === "Set a password for locked folders"), ["hunter2hunter2", "hunter2hunter2"]);
 	const rec = await waitModal((m) => m.title === "Your recovery key");
 	const recoveryKey = rec.contentEl.querySelector("pre").textContent;
-	clickButton(rec, "Done");
+	clickButton(rec, "Continue");
+	fillAndSubmit(await waitModal((m) => m.title === "Confirm your recovery key"), [recoveryKey]);
 	await locking;
 	return { store, app, p, recoveryKey };
 }
@@ -279,4 +280,38 @@ test("a sync update arriving through onModify is decrypted, not merged as cipher
 	await tick(20);
 	assert.equal(v.getViewData(), "from other device");
 	assert.ok(!fake.state.notices.some((n) => /modified externally/.test(n)));
+});
+
+test("recovery key: Copy puts it on the clipboard, and it must be typed back correctly", async () => {
+	const clip = { text: "" };
+	const had = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+	Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: {
+		async writeText(t) { clip.text = t; }, async readText() { return clip.text; },
+	} } });
+	try {
+		const store = freshStore();
+		const { p } = await startPlugin(store);
+		const locking = p.lockFolder(new TFolder("Private"));
+		fillAndSubmit(await waitModal((m) => m.title === "Set a password for locked folders"), ["hunter2hunter2", "hunter2hunter2"]);
+		let rec = await waitModal((m) => m.title === "Your recovery key");
+		const key = rec.contentEl.querySelector("pre").textContent;
+		clickButton(rec, "Copy");
+		await tick(5);
+		assert.equal(clip.text, key);
+		clickButton(rec, "Continue");
+		let conf = await waitModal((m) => m.title === "Confirm your recovery key");
+		fillAndSubmit(conf, ["RK-0000-0000"]);
+		assert.match(conf.contentEl.querySelector(".folder-lock-error").textContent, /doesn't match/);
+		clickButton(conf, "Show it again");
+		rec = await waitModal((m) => m.title === "Your recovery key");
+		assert.equal(rec.contentEl.querySelector("pre").textContent, key, "same key shown again");
+		clickButton(rec, "Continue");
+		conf = await waitModal((m) => m.title === "Confirm your recovery key");
+		fillAndSubmit(conf, ["  " + key.toLowerCase() + " "]); // forgiving about case and spaces
+		await locking;
+		assert.equal(clip.text, "", "clipboard cleared once confirmed");
+		assert.ok(state.notices.includes("Recovery key confirmed."));
+	} finally {
+		if (had) Object.defineProperty(globalThis, "navigator", had); else delete globalThis.navigator;
+	}
 });
