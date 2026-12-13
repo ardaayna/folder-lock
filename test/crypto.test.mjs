@@ -44,7 +44,9 @@ test("file envelope: round trip, tamper detection, key id check", async () => {
 	assert.ok(!env.includes("secret"));
 	assert.equal(await m.decryptText(key, "kid", env), "secret note ✓");
 	assert.notEqual(env, await m.encryptText(key, "kid", "secret note ✓"), "random IV each time");
-	const flipped = env.slice(0, -3) + (env.at(-3) === "A" ? "B" : "A") + env.slice(-2);
+	// Flip a character well inside the base64 payload (the last characters can be padding bits the decoder ignores).
+	const i = env.length - 12;
+	const flipped = env.slice(0, i) + (env[i] === "A" ? "Q" : "A") + env.slice(i + 1);
 	await assert.rejects(m.decryptText(key, "kid", flipped));
 	await assert.rejects(m.decryptText(key, "other", env), m.WrongKeyError);
 	const swappedHeader = env.replace("OFLK1:kid:", "OFLK1:kix:");

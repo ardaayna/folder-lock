@@ -111,6 +111,14 @@ export class MarkdownView {
 	async openFile(file) { this.file = file; await this.onLoadFile(file); }
 	async externalModify() { const d = await this.app.vault.read(this.file); if (d !== this.data) { this.data = d; this.setViewData(d, false); } }
 	type(text) { this.editorText = text; }
+	// Like Obsidian: when the file changes on disk, replace the text, or merge (with a notice) if there are unsaved edits.
+	async onModify(file) {
+		if (file !== this.file) return;
+		const d = await this.app.vault.read(file);
+		if (d === this.data) return;
+		if (this.getViewData() !== this.data) { new Notice(`"${file.path}" has been modified externally, merging changes automatically.`); this.editorText = "MERGED"; this.data = d; return; }
+		this.data = d; this.setViewData(d, false);
+	}
 }
 
 export function openView(app, path) {

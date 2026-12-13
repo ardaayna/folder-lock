@@ -17,7 +17,7 @@ import {
 import { ImageDecryptor, openAttachment } from "./attachments";
 import { askNewPassword, askPassword, confirm, showRecoveryKey, UnlockModal } from "./modals";
 import { FolderLockSettingTab } from "./settings";
-import { touchIdBackend } from "./touchid";
+import { TouchIdHelper, enrollTouchId, isTouchIdRecord, touchIdSupported, unlockWithTouchId } from "./touchid";
 import { getPasskeySecret, hasPasskeysForThisDevice } from "./webauthn";
 
 export interface FolderLockSettings {
@@ -65,6 +65,9 @@ export default class FolderLockPlugin extends Plugin {
 	views = new WeakMap<MarkdownView, ViewState>();
 	/** ciphertext -> plaintext, filled just before Obsidian loads an encrypted note into an editor. */
 	private stash = new Map<string, string>();
+	/** The last envelope this plugin wrote for each locked note, so our own saves aren't mistaken for outside changes. */
+	private ownWrites = new Map<string, string>();
+	private origSetViewData: any = null;
 	private cancelledLoads = new WeakSet<MarkdownView>();
 	/** Paths we deliberately write in plaintext (removing a lock). */
 	private bypass = new Set<string>();
@@ -82,6 +85,7 @@ export default class FolderLockPlugin extends Plugin {
 
 	async onload() {
 		await this.loadSettings();
+		this.dropOldTouchIdRecord();
 		this.images = new ImageDecryptor(this);
 		this.addSettingTab(new FolderLockSettingTab(this.app, this));
 		await this.loadKeystore();
@@ -145,6 +149,7 @@ export default class FolderLockPlugin extends Plugin {
 		this.images.clear();
 		this.key = null;
 		this.stash.clear();
+		this.ownWrites.clear();
 	}
 
 	async loadSettings() {
@@ -278,28 +283,55 @@ export default class FolderLockPlugin extends Plugin {
 		return true;
 	}
 
+	/** The helper for this vault on this Mac. Only touched when Touch ID is turned on, used or turned off. */
+	touchHelper(): TouchIdHelper {
+		const adapter = this.app.vault.adapter as any;
+		const tag = (typeof adapter.getBasePath === "function" ? adapter.getBasePath() : "") || this.app.vault.getName();
+		return new TouchIdHelper(tag);
+	}
+
+	private touchRecord() {
+		const rec = this.app.loadLocalStorage(TOUCH_ID_STORAGE_KEY);
+		return isTouchIdRecord(rec) && rec.keyId === this.ks?.keyId ? rec : null;
+	}
+
 	touchIdAvailable(): boolean {
-		const stored = this.app.loadLocalStorage(TOUCH_ID_STORAGE_KEY);
-		return !!touchIdBackend() && !!stored && stored.keyId === this.ks?.keyId;
+		return touchIdSupported() && !!this.touchRecord() && this.touchHelper().exists();
 	}
 
 	async touchIdUnlock(): Promise<boolean> {
-		const be = touchIdBackend();
-		const stored = this.app.loadLocalStorage(TOUCH_ID_STORAGE_KEY);
-		if (!be || !stored || stored.keyId !== this.ks?.keyId) throw new Error("Touch ID isn't set up on this Mac.");
-		await be.promptTouchID("unlock your private folders");
-		await this.setRawKey(b64ToBytes(be.decrypt(stored.blob)));
+		const rec = this.touchRecord();
+		if (!touchIdSupported() || !rec) throw new Error("Touch ID isn't set up on this Mac.");
+		const raw = await unlockWithTouchId(this.touchHelper(), rec, "unlock your private folders");
+		if (!raw) return false; // cancelled: leave the password box open
+		await this.setRawKey(raw);
 		return true;
 	}
 
-	async enableTouchId(raw: Bytes) {
-		const be = touchIdBackend();
-		if (!be || !this.ks) throw new Error("Touch ID isn't available to plugins in this version of Obsidian.");
-		this.app.saveLocalStorage(TOUCH_ID_STORAGE_KEY, { keyId: this.ks.keyId, blob: be.encrypt(bytesToB64(raw)) });
+	/** Builds the helper and stores the key behind Touch ID. On any failure nothing is left on this Mac. */
+	async enableTouchId(raw: Bytes, onStep?: (id: string) => void) {
+		if (!touchIdSupported()) throw new Error("Touch ID only works in Obsidian for Mac.");
+		if (!this.ks) throw new Error("Lock a folder first.");
+		const rec = await enrollTouchId(this.touchHelper(), this.ks.keyId, raw, onStep);
+		onStep?.("save");
+		this.app.saveLocalStorage(TOUCH_ID_STORAGE_KEY, rec);
 	}
 
-	disableTouchId() {
+	/** Forgets the Touch ID key and deletes the helper from this Mac. */
+	async disableTouchId(onStep?: (id: string) => void) {
+		onStep?.("forget");
 		this.app.saveLocalStorage(TOUCH_ID_STORAGE_KEY, null);
+		onStep?.("remove");
+		if (touchIdSupported()) await this.touchHelper().remove();
+	}
+
+	/** Version 0.1.0 kept a Touch ID copy protected only by Obsidian's keychain entry. Drop it. */
+	private dropOldTouchIdRecord() {
+		const rec = this.app.loadLocalStorage(TOUCH_ID_STORAGE_KEY);
+		if (rec && !isTouchIdRecord(rec)) {
+			this.app.saveLocalStorage(TOUCH_ID_STORAGE_KEY, null);
+			new Notice("Folder Lock: Touch ID now uses a safer method. Turn it on again in Folder Lock settings.", 10000);
+		}
 	}
 
 	/** Saves open locked notes, forgets the key, closes everything that showed decrypted content. */
@@ -615,7 +647,17 @@ export default class FolderLockPlugin extends Plugin {
 			return orig.call(this, file);
 		});
 
+		// Obsidian calls onModify when an open note changes on disk. Our own encrypted save looks like an outside
+		// change to it (ciphertext on disk, plaintext in the editor), so while you keep typing it would try to
+		// merge the two and show "modified externally, merging changes automatically". Handle locked notes here.
+		if (typeof proto.onModify === "function") {
+			patch("onModify", (orig: any) => function (this: MarkdownView, file: TFile) {
+				return plugin.onModify(this, orig, file);
+			});
+		}
+
 		patch("setViewData", (orig: any) => function (this: MarkdownView, data: string, clear: boolean) {
+			plugin.origSetViewData = orig;
 			return plugin.onSetViewData(this, orig, data, clear);
 		});
 
@@ -700,6 +742,16 @@ export default class FolderLockPlugin extends Plugin {
 		}
 	}
 
+	async onModify(view: MarkdownView, orig: any, file: TFile) {
+		const st = this.views.get(view);
+		if (!st || !file || file !== view.file || !this.isProtectedPath(file.path)) return orig.call(view, file);
+		const disk = await this.app.vault.read(file);
+		if (this.ownWrites.get(file.path) === disk) return; // our own save; the editor already has this text
+		if (!isCipherText(disk) || !this.origSetViewData) return orig.call(view, file);
+		// A real outside change (e.g. sync). Decrypt it ourselves rather than let Obsidian merge ciphertext.
+		await this.decryptIntoView(view, file, disk, this.origSetViewData);
+	}
+
 	async onSave(view: MarkdownView, orig: any, clear?: boolean) {
 		const st = this.views.get(view);
 		if (!st) return orig.call(view, clear);
@@ -710,6 +762,7 @@ export default class FolderLockPlugin extends Plugin {
 			const envelope = await encryptText(this.key, this.ks.keyId, text);
 			st.last = text;
 			view.data = text;
+			this.ownWrites.set(file.path, envelope);
 			await this.app.vault.modify(file, envelope);
 		}
 		if (clear) view.clear();
