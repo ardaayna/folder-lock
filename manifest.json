@@ -1,7 +1,7 @@
 {
 	"id": "folder-lock",
 	"name": "Folder Lock",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"minAppVersion": "1.8.7",
 	"description": "Encrypt chosen folders. Notes are decrypted only in memory and unlocked with a password, recovery key, Touch ID or passkey where available.",
 	"author": "Arda Ayna",
